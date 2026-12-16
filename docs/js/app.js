@@ -47,20 +47,47 @@
     ]
   };
 
+  function normalizeSupabaseUrl(raw) {
+    let u = String(raw || '').replace(/\s+/g, '').replace(/\/+$/, '');
+    if (!u) return '';
+    const dashMatch = u.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
+    if (dashMatch) {
+      u = `https://${dashMatch[1]}.supabase.co`;
+    }
+    if (!/^https?:\/\//i.test(u)) {
+      u = `https://${u}`;
+    } else if (/^http:\/\//i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(u)) {
+      u = u.replace(/^http:\/\//i, 'https://');
+    }
+    u = u.replace(/\/rest\/v1.*$/i, '').replace(/\/+$/, '');
+    return u;
+  }
+
   function getConfig() {
     const fileCfg = window.EJURNAL_CONFIG || {};
+    const fileUrl = normalizeSupabaseUrl(fileCfg.SUPABASE_URL || '');
+    const fileKey = String(fileCfg.SUPABASE_ANON_KEY || '').replace(/\s+/g, '');
+    const fileConfigured = Boolean(
+      fileUrl && fileKey && !fileUrl.includes('YOUR_PROJECT_ID') && !fileKey.includes('YOUR_SUPABASE_ANON_KEY')
+    );
+
+    if (fileConfigured) {
+      localStorage.removeItem(CFG_OVERRIDE_KEY);
+      return { url: fileUrl, key: fileKey, configured: true, hasOverride: false };
+    }
+
     let override = {};
     try {
       override = JSON.parse(localStorage.getItem(CFG_OVERRIDE_KEY) || '{}');
     } catch {
       override = {};
     }
-    const url = (override.SUPABASE_URL || fileCfg.SUPABASE_URL || '').replace(/\/+$/, '');
-    const key = override.SUPABASE_ANON_KEY || fileCfg.SUPABASE_ANON_KEY || '';
+    const url = normalizeSupabaseUrl(override.SUPABASE_URL || '');
+    const key = String(override.SUPABASE_ANON_KEY || '').replace(/\s+/g, '');
     const configured = Boolean(
       url && key && !url.includes('YOUR_PROJECT_ID') && !key.includes('YOUR_SUPABASE_ANON_KEY')
     );
-    return { url, key, configured };
+    return { url, key, configured, hasOverride: Boolean(override.SUPABASE_URL || override.SUPABASE_ANON_KEY) };
   }
 
   function getLocalToday() {
@@ -93,15 +120,34 @@
       throw new Error('Konfigurasi Supabase (URL & Anon Key) belum diisi di docs/js/config.js.');
     }
 
-    const res = await fetch(`${cfg.url}/rpc/${fnName}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: cfg.key,
-        Authorization: `Bearer ${cfg.key}`
-      },
-      body: JSON.stringify(params)
-    });
+    const headers = {
+      'Content-Type': 'application/json',
+      apikey: cfg.key
+    };
+    if (cfg.key.startsWith('eyJ')) {
+      headers.Authorization = `Bearer ${cfg.key}`;
+    }
+
+    let res;
+    try {
+      res = await fetch(`${cfg.url}/rest/v1/rpc/${fnName}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params)
+      });
+    } catch (netErr) {
+      if (cfg.hasOverride) {
+        const warn = document.getElementById('config-warning');
+        if (warn) {
+          document.getElementById('cfg-url').value = cfg.url;
+          document.getElementById('cfg-key').value = cfg.key;
+          warn.classList.remove('hidden');
+        }
+      }
+      throw new Error(
+        `Gagal terhubung ke Supabase (${cfg.url}). Periksa: 1) Project URL benar (format https://xxxx.supabase.co), 2) Koneksi internet HP aktif (coba matikan VPN/Private DNS/AdBlock), 3) Proyek Supabase tidak sedang di-pause. [${netErr.message}]`
+      );
+    }
 
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -246,13 +292,24 @@
       document.getElementById('sidebar').classList.toggle('open');
     });
 
-    document.getElementById('btn-save-cfg').addEventListener('click', () => {
-      const url = document.getElementById('cfg-url').value.trim();
-      const key = document.getElementById('cfg-key').value.trim();
+    document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+      const rawUrl = document.getElementById('cfg-url').value;
+      const url = normalizeSupabaseUrl(rawUrl);
+      const key = document.getElementById('cfg-key').value.replace(/\s+/g, '');
+      const errBox = document.getElementById('login-error');
+      errBox.classList.add('hidden');
+
       if (!url || !key) {
         showToast('URL dan Anon Key Supabase wajib diisi.', 'error');
         return;
       }
+      if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) {
+        errBox.textContent = `Format Project URL tidak valid (${url}). Gunakan Project URL dari Supabase Settings -> API, contoh: https://abcdefgh.supabase.co`;
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      document.getElementById('cfg-url').value = url;
       localStorage.setItem(CFG_OVERRIDE_KEY, JSON.stringify({ SUPABASE_URL: url, SUPABASE_ANON_KEY: key }));
       document.getElementById('config-warning').classList.add('hidden');
       showToast('Koneksi Supabase tersimpan di browser ini. Silakan login.');
