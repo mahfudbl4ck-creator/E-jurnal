@@ -93,7 +93,7 @@
       throw new Error('Konfigurasi Supabase (URL & Anon Key) belum diisi di docs/js/config.js.');
     }
 
-    const res = await fetch(`${cfg.url}/rest/v1/rpc/${fnName}`, {
+    const res = await fetch(`${cfg.url}/rpc/${fnName}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
